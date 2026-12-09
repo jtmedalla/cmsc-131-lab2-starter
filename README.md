@@ -195,11 +195,40 @@ and its cause. One improvement and its estimated effect.
 
 | File | Ratio |
 |---|---|
-| `random1000.txt` | |
-| `sorted1000.txt` | |
-| `reverse1000.txt` | |
-| `duplicates.txt` | |
-| `identical.txt` | |
+| `random1000.txt` | 0.46x |
+| `sorted1000.txt` | 14.3x |
+| `reverse1000.txt` | 12.7x |
+| `duplicates.txt` | 7.6x |
+| `identical.txt` | 13.0x |
+
+The ratio is the time of `qsort_asm` divided by the time of C `qsort`, so
+a value below 1 means `qsort_asm` is faster. Each value is the median of
+five runs of `bench --sort`. The ratio varies by 10 to 20 percent between
+runs, so read it to the nearest whole number for the large values.
+
+**Worst case.** `sorted1000.txt` is the slowest, at about 14 times the
+time of C `qsort`. `identical.txt` is almost as slow, and the two cannot be
+told apart within the run-to-run variation. `reverse1000.txt` and
+`duplicates.txt` are also slow. Only `random1000.txt` is faster than C.
+
+The cause is the pivot. `partition` always takes `arr[hi]` as the pivot.
+On sorted input that value is the largest in the range, so every value
+falls on one side. Each call then splits n values into n - 1 and 0, and
+the sort makes about n squared over 2 comparisons instead of n log n.
+Reverse input does the same with the smallest value as the pivot. In
+`identical.txt` every value equals the pivot, and `jg .next` keeps equal
+values on the left side, so the split is again n - 1 and 0. A split that
+bad also makes the recursion 1,000 calls deep instead of about 10.
+
+**Improvement.** Choose the pivot as the median of `arr[lo]`, `arr[mid]`,
+and `arr[hi]`, and swap it into `arr[hi]` before the partition runs. On
+sorted and reverse input the middle element is the true median, so each
+split is half and half. We estimate that `sorted1000.txt` and
+`reverse1000.txt` would then cost about as much as `random1000.txt`, a
+ratio near 0.5x instead of 14x and 13x. We have not built or measured
+this. It would not help `identical.txt` or much help `duplicates.txt`,
+because the three values are equal there too. Those need a partition that
+treats values equal to the pivot as a separate middle group.
 
 ### Timeline
 

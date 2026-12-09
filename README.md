@@ -70,6 +70,29 @@ this activity adds. Keep each part short. Update it when the plan changes.
 The four routines `bench.c` expects and what each one returns. Which
 registers you preserve and why.
 
+**The four routines.** `bench.c` declares these and calls each one under
+cdecl.
+
+| Routine | Arguments | Returns |
+|---|---|---|
+| `qsort_asm` | `int *arr, int n` | nothing. It sorts `arr` in place. |
+| `bsearch_asm` | `int *arr, int n, int key` | the index of `key`, or -1 if `key` is absent |
+| `gcd_asm` | `int a, int b` | the greatest common divisor |
+| `sum_range_asm` | `int lo, int hi` | the sum of the integers from `lo` to `hi` |
+
+`gcd_asm` also sets the global `gcd_depth` to the deepest level its
+recursion reached. `sum_range_asm` calls the C function `bench_callback`
+once per call from C.
+
+**Passing arguments.** The caller pushes the arguments onto the stack from
+right to left, so the first argument is pushed last and sits nearest the
+top. `call` then pushes the return address. After the prologue, the first
+argument is at `[ebp+8]`, the second at `[ebp+12]`, and the third at
+`[ebp+16]`. When the routine returns, the caller removes the arguments by
+adding 4 bytes per argument to `esp`. The routine itself only runs `ret`.
+Our routines follow the same rule for every call they make, including each
+recursive call.
+
 **Registers.** Every routine obeys cdecl, because C calls it. C code keeps
 values in `ebx`, `esi`, `edi`, and `ebp` across a call and expects them
 back unchanged. A routine can change `eax`, `ecx`, and `edx` freely. The
@@ -96,10 +119,41 @@ A stack frame diagram for one recursive call of `qsort_asm`, showing where
 the arguments, the return address, saved `ebp`, and the saved registers
 sit. Why `sum_range_asm` is reentrant.
 
-**Why `sum_range_asm` is reentrant.** A reentrant routine stays correct
-when a second call starts before the first call ends.
-`bench --reentrancy` causes this. `sum_range_asm(1, 1000)` calls
-`bench_callback`, and the callback calls `sum_range_asm(1, 100)` before
+**Frame of one `qsort_inner` call.** `qsort_asm` is the cdecl entry point
+that C calls. The recursion happens in `qsort_inner`, so one recursive
+call of `qsort_asm` is one call of `qsort_inner`. The caller pushes `hi`,
+then `lo`, then `arr`, and executes `call`. `enter 4,0` then pushes `ebp`
+and reserves four bytes for the local `p`. The stack grows downward, so
+the diagram puts the higher addresses at the top.
+
+```text
+ higher addresses
+ +--------------------+
+ | hi                 |  [ebp+16]  pushed first by the caller
+ | lo                 |  [ebp+12]
+ | arr                |  [ebp+8]   pushed last by the caller
+ | return address     |  [ebp+4]   pushed by call
+ | saved ebp          |  [ebp]     pushed by enter, ebp points here
+ | p                  |  [ebp-4]   local, reserved by enter 4,0
+ +--------------------+  <- esp
+ lower addresses
+```
+
+The frame takes 24 bytes: three arguments, the return address, the saved
+`ebp`, and `p`. `p` is the index that `partition` returns. The routine
+keeps it at `[ebp-4]` because the first recursive call may change every
+caller-saved register, and the second call needs `p + 1`.
+
+**Where the saved registers sit.** `qsort_inner` saves no register, since
+it never changes `ebx`, `esi`, or `edi`. `qsort_asm` runs `pusha` once, in
+its own frame, before the first call of `qsort_inner`. `partition` saves
+`ebx`, `esi`, and `edi` in its own frame, which sits below the frame above
+while `partition` runs and is gone before the recursion starts. Each
+recursive call pushes another frame of this shape below the current one.
+The depth is about log n on good input and n on sorted input.
+
+**Why `sum_range_asm` is reentrant.** A reentrant routine stays correct when a second call starts before the first call ends.
+`bench --reentrancy` causes this. `sum_range_asm(1, 1000)` calls `bench_callback`, and the callback calls `sum_range_asm(1, 100)` before
 the first call continues.
 
 `sum_range_asm` keeps all of its state on the stack and in `eax`. It uses
@@ -110,8 +164,28 @@ frame. The nested call puts its frames below the frames of the first call
 and removes them before it returns. Thus the nested call cannot change a
 value that the first call reads later.
 
-A global accumulator or counter breaks this. The nested call overwrites
-the value, and the first call then reads the wrong value.
+**What a non-reentrant version looks like.** Keep a running total in one
+`.bss` variable. The entry point sets `total` to 0, calls `bench_callback`,
+and starts the recursion. Each level adds its `lo` to `total`, and the
+entry point returns `total` at the end. This is still recursive, and it
+gives the right answer when nothing overlaps.
+
+It goes wrong in `bench --reentrancy`. The outer call sets `total` to 0
+and calls the callback. The callback runs a complete nested call, which
+sets `total` to 0 again, adds 1 to 100, and leaves 5050 in `total`. The
+nested call returns 5050, which is correct. The outer call then continues
+and adds 1 to 1000 on top of the 5050 that is still there. It returns
+505550 instead of 500500. 
+
+**Why the sort and the search are recursive.** Its because algorithms solve a problem on a range by solving the same problem on a smaller range.
+Quicksort partitions `lo..hi`, then sorts `lo..p-1` and `p+1..hi`, binary search checks the middle, then searches one half. A recursive call does that directly, as the call stack does the work for it. Each call's  frame holds its own `lo` and `hi`, and `qsort_inner` keeps `p` at `[ebp-4]`, so after the first recursive call return the second one still knows where its range starts.
+
+Without this you would need your own array of pending ranges, with its own size limit, to do what the call stack already does.
+
+
+
+**Why three assembly files rather than one.** Its for easier division of label a  change to
+one file only needs that file reassembled, and members can work on the sort and the search at the same time without touching each other's code.
 
 ### Measurements
 
